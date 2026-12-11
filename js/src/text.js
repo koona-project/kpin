@@ -7,6 +7,14 @@ export const TITLE_LEN = 120;
 export const ITEM_TITLE_LEN = 500;
 /** A description of the list or of a link. */
 export const DESCRIPTION_LEN = 2000;
+/** `author.bio` (1.1): 200 characters. */
+export const BIO_LEN = 200;
+/** `author.links[].label` (1.1): 40 characters. */
+export const AUTHOR_LINK_LABEL_LEN = 40;
+/** `link.site_name` (1.1): 80 characters. */
+export const SITE_NAME_LEN = 80;
+/** Maximum code points in an `icon` field (1.1). */
+export const ICON_MAX_CP = 16;
 /** A tag. */
 export const TAG_LEN = 64;
 export const LICENSE_LEN = 64;
@@ -244,6 +252,56 @@ export function tag(raw) {
 /** Trims Unicode White_Space off both ends (not U+FEFF, which `String.prototype.trim` takes too). */
 export function trimWhiteSpace(text) {
   return text.replace(LEADING, "").replace(TRAILING, "");
+}
+
+const REGIONAL_PAIR = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
+const KEYCAP = /^[0-9#*]\uFE0F?\u20E3$/u;
+const isSkinTone = (cp) => cp >= 0x1f3fb && cp <= 0x1f3ff;
+const GRAPHEME_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter("und", { granularity: "grapheme" })
+  : null;
+
+/**
+ * Validates and cleans a 1.1 `icon`: strictly one Unicode emoji grapheme cluster of at most
+ * 16 code points (country flags, keycaps, subdivision flags, or Extended_Pictographic ZWJ sequences).
+ * Returns `null` when empty, multi-grapheme, or non-emoji text.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function emojiIcon(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = trimWhiteSpace(withoutInvisible(raw));
+  if (cleaned === "") return null;
+  const chars = Array.from(cleaned);
+  if (chars.length > ICON_MAX_CP) return null;
+  if (GRAPHEME_SEGMENTER) {
+    let count = 0;
+    for (const _ of GRAPHEME_SEGMENTER.segment(cleaned)) {
+      if (++count > 1) return null;
+    }
+  }
+  if (REGIONAL_PAIR.test(cleaned) || KEYCAP.test(cleaned)) return cleaned;
+  if (FLAGS.some((f) => f.length === chars.length && f.every((c, i) => chars[i] === c))) return cleaned;
+  let hasPicto = false;
+  for (const c of chars) {
+    const cp = c.codePointAt(0);
+    if (PICTOGRAPHIC.test(c)) {
+      hasPicto = true;
+    } else if (cp !== 0xfe0f && c !== ZWJ && !isSkinTone(cp)) {
+      return null;
+    }
+  }
+  return hasPicto ? cleaned : null;
+}
+
+/**
+ * Normalizes text before writing JSON according to spec 1.1 writer hygiene: Unicode NFC,
+ * tabs converted to plain spaces, and CRLF / lone CR converted to LF.
+ * @param {string} raw
+ * @returns {string}
+ */
+export function cleanForWrite(raw) {
+  return raw.normalize("NFC").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, " ");
 }
 
 /** {@link trimWhiteSpace} of text already split into code points: the same rule, on the array. */

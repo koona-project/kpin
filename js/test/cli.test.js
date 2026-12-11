@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const bin = fileURLToPath(new URL("../bin/kpin.js", import.meta.url));
@@ -78,4 +80,46 @@ test("- reads stdin to its end, a pipe included", () => {
 
 test("- given twice is a usage error: there is one stdin", () => {
   assert.equal(kpin("validate", "-", "-").status, 2);
+});
+
+test("kpin convert transforms between kpin, md, html and opml via files and stdin", () => {
+  const mdRun = kpin("convert", list("valid.kpin"), "--to", "md");
+  assert.equal(mdRun.status, 0, mdRun.err);
+  assert.match(mdRun.out, /^# Rust blogs worth following/m);
+  assert.match(mdRun.out, /\[The Rustonomicon\]\(https:\/\/doc\.rust-lang\.org\/nomicon\/\)/);
+
+  const dir = mkdtempSync(join(tmpdir(), "kpin-cli-"));
+  try {
+    const htmlFile = join(dir, "out.html");
+    const toHtml = kpin("convert", list("valid.kpin"), "--to", "html", "--out", htmlFile);
+    assert.equal(toHtml.status, 0, toHtml.err);
+    const htmlContent = readFileSync(htmlFile, "utf8");
+    assert.match(htmlContent, /Content-Security-Policy/);
+
+    const backKpin = kpin("convert", htmlFile, "--to", "kpin", "--minify");
+    assert.equal(backKpin.status, 0, backKpin.err);
+    const parsed = JSON.parse(backKpin.out);
+    assert.equal(parsed.title, "Rust blogs worth following");
+    assert.equal(parsed.sections[0].name, "Compiler and language");
+
+    const opmlStdin = `<?xml version="1.0"?><opml version="2.0"><head><title>Feeds</title></head><body><outline text="Folder"><outline text="F" xmlUrl="https://example.org/rss.xml"/></outline><outline text="Top" xmlUrl="https://example.org/top.xml"/></body></opml>`;
+    const fromOpmlRun = spawnSync(process.execPath, [bin, "convert", "-", "--to", "kpin", "--title", "Custom Feeds"], {
+      input: opmlStdin,
+      encoding: "utf8",
+    });
+    assert.equal(fromOpmlRun.status, 0, fromOpmlRun.stderr);
+    const parsedOpml = JSON.parse(fromOpmlRun.stdout);
+    assert.equal(parsedOpml.title, "Custom Feeds");
+    assert.equal(parsedOpml.sections[0].name, "Folder");
+    assert.equal(parsedOpml.sections[0].items[0].url, "https://example.org/rss.xml");
+    assert.equal(parsedOpml.items[0].url, "https://example.org/top.xml");
+
+    writeFileSync(join(dir, "bad.txt"), "hello world", "utf8");
+    assert.equal(kpin("convert", join(dir, "bad.txt"), "--to", "kpin").status, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  assert.equal(kpin("convert", list("valid.kpin")).status, 2);
+  assert.equal(kpin("convert", list("valid.kpin"), "--to", "pdf").status, 2);
 });

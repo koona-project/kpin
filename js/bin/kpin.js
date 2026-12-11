@@ -1,22 +1,32 @@
 #!/usr/bin/env node
-// kpin validate <file...>: each file's answer, what was read and what was skipped and why.
-import { readFileSync, existsSync, openSync, readSync, closeSync } from "node:fs";
-import { read, MAX_BYTES, REVISION } from "../src/index.js";
+// kpin validate | convert: CLI for `.kpin` validation, schema checking and safe format conversion.
+import { readFileSync, writeFileSync, existsSync, openSync, readSync, closeSync } from "node:fs";
+import { read, write, MAX_BYTES, REVISION, SPEC } from "../src/index.js";
+import { toMarkdown, toBookmarksHtml, fromBookmarksHtml, toOpml, fromOpml } from "../src/convert.js";
 
-const USAGE = `Usage: kpin validate [--json] [--schema] [--quiet] <file...>   (- reads stdin)
+const USAGE = `Usage:
+  kpin validate [--json] [--schema] [--quiet] <file...>   (- reads stdin)
+  kpin convert <in> --to <kpin|html|opml|md> [--from <kpin|html|opml>] [--out <file>] [--title <title>] [--minify]
 
-Reads each .kpin file as a reader of the .kpin list format 1.x does (reader rules of
+Reads each .kpin file as a reader of the .kpin list format ${SPEC} does (reader rules of
 revision ${REVISION}) and prints its answer: ready, not_a_list, needs_newer_app,
 other_app, too_big or empty, with the counts of a ready list and every item or
 detail that was skipped, and why.
 
+Validate options:
   --json     one JSON document on stdout: { "revision", "files": [ ... ] }
   --schema   also check each file against schema-1.json (needs the packages
              ajv and ajv-formats installed beside kpin)
   --quiet    print only files that are not ready (or not schema-valid)
 
-Exit status: 0 when every file is a ready list (and, with --schema, valid to the
-schema), 1 when any is not, 2 for a usage error.`;
+Convert options:
+  --to       target format: kpin, html, opml or md (required)
+  --from     source format: kpin, html or opml (auto-detected if omitted)
+  --out      write output to file instead of stdout
+  --title    override list title
+  --minify   write compact single-line JSON when converting to kpin
+
+Exit status: 0 on success, 1 on read/validation/conversion error, 2 for a usage error.`;
 
 function fail(message) {
   process.stderr.write(`${message}\n\n${USAGE}\n`);
@@ -29,11 +39,11 @@ function fail(message) {
  * reports, which is 0 for a pipe, `/dev/stdin` or a process substitution.
  */
 function bytesOf(path) {
-  if (path === "-" && process.stdin.isTTY) process.stderr.write("kpin: reading a .kpin list from stdin (end it with Ctrl-D, or Ctrl-Z then Enter on Windows)\n");
+  if (path === "-" && process.stdin.isTTY) {
+    process.stderr.write("kpin: reading input from stdin (end it with Ctrl-D, or Ctrl-Z then Enter on Windows)\n");
+  }
   const fd = path === "-" ? 0 : openSync(path, "r");
   try {
-    // One buffer to read into, and a copy of exactly what each read gave, so a pipe that hands
-    // over a few KB at a time holds no more than the file.
     const chunk = Buffer.allocUnsafe(64 * 1024);
     const chunks = [];
     let total = 0;
@@ -42,7 +52,6 @@ function bytesOf(path) {
       try {
         n = readSync(fd, chunk, 0, chunk.length, null);
       } catch (error) {
-        // A non-blocking stdin with nothing yet: wait a moment and read again.
         if (error.code !== "EAGAIN") throw error;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
         continue;
@@ -67,10 +76,6 @@ async function schemaChecker() {
   }
   const ajv = new Ajv({ allErrors: true });
   addFormats(ajv);
-  // In a checkout of the repository, its own schema: a copy left in js/ by a pack that stopped
-  // halfway is never read. Installed, the package's copy, which tools/pack-files.mjs writes.
-  // A checkout has both the suite and the schema beside js/; an install's parent folder
-  // (node_modules) has neither, whatever other packages it holds.
   const rootSchema = new URL("../../schema-1.json", import.meta.url);
   const checkout = existsSync(rootSchema) && existsSync(new URL("../../conformance/cases.json", import.meta.url));
   const schema = checkout ? rootSchema : new URL("../schema-1.json", import.meta.url);
@@ -78,7 +83,7 @@ async function schemaChecker() {
   return (bytes) => {
     let doc;
     try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); // drops a byte order mark
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       doc = JSON.parse(text);
     } catch {
       return { valid: false, errors: ["not UTF-8 JSON"] };
@@ -98,7 +103,6 @@ const WHY = {
   unknown_field: "a field this reader does not know",
 };
 
-/** How a file is named in the text output: stdin as (stdin), not as the argument `-`. */
 const label = (path) => (path === "-" ? "(stdin)" : path);
 
 function human(file) {
@@ -110,7 +114,7 @@ function human(file) {
   else {
     const { list } = r;
     const c = list.counts;
-    out.push(`${name}: ready: "${list.title}", version ${list.version}${list.newer ? " (newer than 1.0)" : ""}`);
+    out.push(`${name}: ready: "${list.title}", version ${list.version}${list.newer ? ` (newer than ${SPEC})` : ""}`);
     out.push(`  ${plural(c.links, "link")}, ${plural(c.feeds, "feed")}, ${plural(list.sections, "section")}`);
     const skipped = [
       c.repeated && `${c.repeated} repeated`,
@@ -129,13 +133,7 @@ function human(file) {
   return out.join("\n");
 }
 
-async function main(argv) {
-  const [command, ...rest] = argv;
-  if (command === "--help" || command === "-h" || command === "help") {
-    process.stdout.write(`${USAGE}\n`);
-    return 0;
-  }
-  if (command !== "validate") fail(command ? `Unknown command: ${command}` : "No command given.");
+async function runValidate(rest) {
   const flags = new Set(rest.filter((a) => a.startsWith("--")));
   const paths = rest.filter((a) => !a.startsWith("--"));
   for (const flag of flags) if (!["--json", "--schema", "--quiet"].includes(flag)) fail(`Unknown option: ${flag}`);
@@ -164,6 +162,119 @@ async function main(argv) {
     for (const file of files) if (!flags.has("--quiet") || !file.ok) process.stdout.write(`${human(file)}\n`);
   }
   return files.every((f) => f.ok) ? 0 : 1;
+}
+
+const VALID_FROM = new Set(["kpin", "html", "opml"]);
+const VALID_TO = new Set(["kpin", "html", "opml", "md"]);
+
+function detectFormat(path, text) {
+  const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+  if (trimmed.startsWith("{")) return "kpin";
+  if (/<opml\b/i.test(trimmed)) return "opml";
+  if (/NETSCAPE-Bookmark-file|<(?:DL|A\s+HREF)\b/i.test(trimmed)) return "html";
+  const low = path.toLowerCase();
+  if (low.endsWith(".kpin") || low.endsWith(".json")) return "kpin";
+  if (low.endsWith(".opml") || low.endsWith(".xml")) return "opml";
+  if (low.endsWith(".html") || low.endsWith(".htm")) return "html";
+  return null;
+}
+
+function runConvert(rest) {
+  let fromFmt = null;
+  let toFmt = null;
+  let outPath = null;
+  let title = null;
+  let minify = false;
+  const positional = [];
+
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--minify") {
+      minify = true;
+    } else if (arg === "--to" || arg === "--from" || arg === "--out" || arg === "--title") {
+      const val = rest[++i];
+      if (val === undefined) fail(`Missing value for ${arg}`);
+      if (arg === "--to") toFmt = val;
+      else if (arg === "--from") fromFmt = val;
+      else if (arg === "--out") outPath = val;
+      else title = val;
+    } else if (arg.startsWith("--")) {
+      fail(`Unknown option: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (positional.length !== 1) fail("convert expects exactly one input file (or - for stdin).");
+  if (!toFmt || !VALID_TO.has(toFmt)) fail(`--to must be one of: ${[...VALID_TO].join(", ")}`);
+  if (fromFmt !== null && !VALID_FROM.has(fromFmt)) fail(`--from must be one of: ${[...VALID_FROM].join(", ")}`);
+
+  const inPath = positional[0];
+  let bytes;
+  try {
+    bytes = bytesOf(inPath);
+  } catch (error) {
+    process.stderr.write(`${label(inPath)}: cannot read: ${error.code ?? error.message}\n`);
+    return 1;
+  }
+  if (bytes.length > MAX_BYTES) {
+    process.stderr.write(`${label(inPath)}: too_big: more than ${MAX_BYTES} bytes\n`);
+    return 1;
+  }
+
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    process.stderr.write(`${label(inPath)}: not valid UTF-8 text\n`);
+    return 1;
+  }
+
+  const detected = fromFmt ?? detectFormat(inPath, text);
+  if (!detected) {
+    process.stderr.write(`${label(inPath)}: could not detect input format (use --from kpin|html|opml)\n`);
+    return 1;
+  }
+
+  let listOrInput;
+  try {
+    if (detected === "kpin") {
+      const ans = read(bytes);
+      if (ans.answer !== "ready") {
+        process.stderr.write(`${label(inPath)}: ${ans.answer}: ${ans.why}\n`);
+        return 1;
+      }
+      listOrInput = title ? { ...ans.list, title } : ans.list;
+    } else if (detected === "html") {
+      listOrInput = fromBookmarksHtml(text, title ? { title } : {});
+    } else {
+      listOrInput = fromOpml(text, title ? { title } : {});
+    }
+
+    let output;
+    if (toFmt === "kpin") output = write(listOrInput, { pretty: !minify });
+    else if (toFmt === "md") output = toMarkdown(listOrInput);
+    else if (toFmt === "html") output = toBookmarksHtml(listOrInput);
+    else output = toOpml(listOrInput);
+
+    if (outPath) writeFileSync(outPath, output, "utf8");
+    else process.stdout.write(output);
+    return 0;
+  } catch (error) {
+    process.stderr.write(`${label(inPath)}: convert failed: ${error.message}\n`);
+    return 1;
+  }
+}
+
+async function main(argv) {
+  const [command, ...rest] = argv;
+  if (command === "--help" || command === "-h" || command === "help") {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (command === "validate") return runValidate(rest);
+  if (command === "convert") return runConvert(rest);
+  fail(command ? `Unknown command: ${command}` : "No command given.");
 }
 
 process.exitCode = await main(process.argv.slice(2));

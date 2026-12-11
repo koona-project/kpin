@@ -115,7 +115,12 @@ test("the examples of the spec read as it says", () => {
   const sections = example("sections-and-feeds.kpin").list;
   assert.deepEqual([sections.counts.links, sections.counts.feeds, sections.sections], [3, 2, 2]);
   assert.equal(sections.meta.description, "Personal sites and their feeds.\nChecked by hand in October 2026.");
-  const newer = example("newer-minor-1.1.kpin").list;
+  const curated = example("curated-1.1.kpin").list;
+  assert.deepEqual([curated.version, curated.newer, curated.counts.links, curated.counts.feeds, curated.sections], ["1.1", false, 1, 1, 1]);
+  assert.equal(curated.meta.self_url, "https://addme.dev/p/ds-2026.kpin");
+  assert.equal(curated.links[0].note, "Reference structure for light and dark theme aliases.");
+  assert.deepEqual(curated.feeds[0].tags, ["design-systems", "newsletter"]);
+  const newer = example("newer-minor-1.2.kpin").list;
   assert.equal(newer.newer, true);
   // `cover`, the link's `rating`, the feed's `color`; the `note` is an item.
   assert.deepEqual([newer.counts.links, newer.counts.feeds, newer.counts.skipped_details, newer.counts.skipped_items], [1, 1, 3, 1]);
