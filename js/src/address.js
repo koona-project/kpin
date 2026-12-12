@@ -80,6 +80,23 @@ export function webAddress(raw) {
 }
 
 /**
+ * A `self_url` address (1.1): must be `https://` on a public host, at most 2,048 UTF-8 bytes,
+ * with any user name and password dropped, or `null`.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function selfUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const href = trimWhiteSpace(raw);
+  if (utf8Length(href) > URL_BYTES) return null;
+  const url = parse(href);
+  if (!url || url.protocol !== "https:" || url.hostname === "") return null;
+  if (!publicHost(url.hostname)) return null;
+  withoutCredentials(url);
+  return url.href;
+}
+
+/**
  * Whether a feed may be on this host, as a WHATWG parser writes it (`hostname`): not `localhost`,
  * `*.localhost` or `*.local`, and not an IPv4 or IPv6 address of this computer or a local network.
  * @param {string} hostname

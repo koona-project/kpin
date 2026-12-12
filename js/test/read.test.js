@@ -2,7 +2,7 @@
 // bytes it takes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { read } from "../src/index.js";
+import { read, selfUrl } from "../src/index.js";
 
 const list = (extra) => `{"format":"koona","app":"pin","kind":"list","version":"1.0","title":"T",${extra}"items":[{"type":"link","url":"https://e.example/"}]}`;
 const nested = (levels) => `${"[".repeat(levels)}${"]".repeat(levels)}`;
@@ -13,6 +13,8 @@ test("a value a repeated key replaced still stands in the file", () => {
     ["a number out of range", "1e400"],
     ["a lone surrogate", '"\\ud800"'],
     ["a lone surrogate in a key", '{"\\udc00":1}'],
+    ["an escaped high then unescaped non-low", '"\\ud800a"'],
+    ["two escaped high surrogates in a row", '"\\ud800\\ud801"'],
     ["nesting past 127 levels", nested(127)],
   ]) {
     assert.equal(read(list(`"x":${first},"x":1,`)).answer, "not_a_list", what);
@@ -22,6 +24,15 @@ test("a value a repeated key replaced still stands in the file", () => {
   assert.equal(read(list(`"x":"\\ud83d\\ude00 \\" \\\\ \\u0041","y":[1.7976931348623157e308,-0,1e-400],`)).answer, "ready");
   // A raw lone surrogate, which only a string given to read() can hold.
   assert.equal(read(list(`"x":"\uD800",`)).answer, "not_a_list");
+});
+
+test("selfUrl requires https and publicHost and drops credentials", () => {
+  assert.equal(selfUrl("https://user:pw@addme.dev/p/list.kpin"), "https://addme.dev/p/list.kpin");
+  assert.equal(selfUrl("http://addme.dev/p/list.kpin"), null);
+  assert.equal(selfUrl("https://localhost/list.kpin"), null);
+  assert.equal(selfUrl("https://127.0.0.1/list.kpin"), null);
+  assert.equal(selfUrl("https://192.168.1.5/list.kpin"), null);
+  assert.equal(selfUrl("ftp://addme.dev/list.kpin"), null);
 });
 
 test("read() takes a string, bytes, an ArrayBuffer, a SharedArrayBuffer or any view", () => {

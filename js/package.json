@@ -1,7 +1,7 @@
 {
   "name": "@koona/kpin",
-  "version": "0.1.0",
-  "description": "Reference reader and validator of the .kpin list format: read and check .kpin files without Koona Pin",
+  "version": "0.2.0",
+  "description": "Reference reader, writer, pack codec and converters for the .kpin list format 1.1",
   "license": "CC0-1.0",
   "type": "module",
   "repository": {
@@ -22,6 +22,14 @@
     ".": {
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
+    },
+    "./pack": {
+      "types": "./src/pack.d.ts",
+      "default": "./src/pack.js"
+    },
+    "./convert": {
+      "types": "./src/convert.d.ts",
+      "default": "./src/convert.js"
     },
     "./schema-1.json": "./schema-1.json",
     "./package.json": "./package.json"
@@ -44,7 +52,7 @@
   },
   "sideEffects": false,
   "scripts": {
-    "test": "node --test test/conformance.test.js test/read.test.js test/cli.test.js && tsc -p test",
+    "test": "node --test test/conformance.test.js test/read.test.js test/write.test.js test/pack-codec.test.js test/convert.test.js test/cli.test.js && tsc -p test",
     "test:pack": "node --test test/pack.test.js",
     "prepack": "node tools/pack-files.mjs copy",
     "postpack": "node tools/pack-files.mjs remove"
