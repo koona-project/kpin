@@ -56,3 +56,24 @@ test("decodePack rejects unsupported pack version, invalid base64url and invalid
     (e) => e instanceof KpinPackError && e.code === "invalid_utf8",
   );
 });
+
+test("encodePack supports SharedArrayBuffer, strips credentials via writeOptions, and decodePack guards oversized base64url before decoding", async () => {
+  const doc = JSON.stringify({
+    format: "koona",
+    app: "pin",
+    kind: "list",
+    version: "1.0",
+    title: "Shared",
+    items: [{ type: "link", url: "https://user:secret@example.org/p" }],
+  });
+  const encodedBytes = new TextEncoder().encode(doc);
+  const shared = new SharedArrayBuffer(encodedBytes.length);
+  new Uint8Array(shared).set(encodedBytes);
+  const packed = await encodePack(shared, { writeOptions: { version: "1.1" } });
+  const unpacked = await decodePack(packed);
+  assert.ok(!unpacked.includes("user:secret"));
+  assert.equal(JSON.parse(unpacked).version, "1.1");
+
+  const huge = `1.${"A".repeat(3_000_000)}`;
+  await assert.rejects(() => decodePack(huge), (e) => e instanceof KpinPackError && e.code === "decompress_limit");
+});

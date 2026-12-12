@@ -1,7 +1,7 @@
 // Types for `@koona/kpin/convert` (Markdown, Netscape Bookmarks HTML, OPML 2.0).
 import type { List, WriteListInput } from "./index.js";
 
-export type ConvertInput = string | Uint8Array | ArrayBuffer | ArrayBufferView | WriteListInput | List;
+export type ConvertInput = string | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView | WriteListInput | List;
 
 export interface MarkdownOptions {
   includeMetadata?: boolean;

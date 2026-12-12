@@ -84,7 +84,13 @@ async function inflateRawWithLimit(compressed, maxBytes) {
     const ds = new DecompressionStream("deflate-raw");
     const writer = ds.writable.getWriter();
     const reader = ds.readable.getReader();
-    const writePromise = writer.write(compressed).then(() => writer.close()).catch(() => {});
+    let writeErr = null;
+    const writeDone = writer
+      .write(compressed)
+      .then(() => writer.close())
+      .catch((err) => {
+        writeErr = err;
+      });
 
     const chunks = [];
     let total = 0;
@@ -95,15 +101,21 @@ async function inflateRawWithLimit(compressed, maxBytes) {
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel().catch(() => {});
+          await writer.abort().catch(() => {});
+          await writeDone;
           throw new KpinPackError("decompress_limit", `decompressed payload exceeds ${maxBytes} bytes`);
         }
         chunks.push(value);
       }
+      await writeDone;
+      if (writeErr) throw writeErr;
     } catch (error) {
+      await reader.cancel().catch(() => {});
+      await writer.abort().catch(() => {});
+      await writeDone;
       if (error instanceof KpinPackError) throw error;
       throw new KpinPackError("invalid_pack", "corrupt deflate stream");
     }
-    await writePromise;
 
     const out = new Uint8Array(total);
     let offset = 0;
@@ -157,24 +169,23 @@ function normalizeJsonInput(input, writeOptions) {
     input instanceof ArrayBuffer ||
     Object.prototype.toString.call(input) === "[object SharedArrayBuffer]";
   if (typeof input === "string" || isBytes) {
-    const check = read(input);
-    if (check.answer !== "ready") {
-      throw new KpinPackError("invalid_pack", check.why);
-    }
-    let text;
-    if (typeof input === "string") {
-      text = input;
-    } else {
+    if (typeof input !== "string") {
+      // Ensure SharedArrayBuffer-backed inputs are safely copied before any view decoding checks.
       const view =
         input instanceof Uint8Array
           ? input
           : ArrayBuffer.isView(input)
             ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
             : new Uint8Array(input);
-      text = textDecoder.decode(view);
+      if (Object.prototype.toString.call(view.buffer) === "[object SharedArrayBuffer]") {
+        input = view.slice();
+      }
     }
-    if (text.startsWith("\uFEFF")) text = text.slice(1);
-    return JSON.stringify(JSON.parse(text));
+    const check = read(input);
+    if (check.answer !== "ready") {
+      throw new KpinPackError("invalid_pack", check.why);
+    }
+    return write(check.list, { ...writeOptions, pretty: false });
   }
   return write(input, { ...writeOptions, pretty: false });
 }
@@ -226,6 +237,9 @@ export async function decodePack(encoded, options = {}) {
   const body = clean.slice(dot + 1);
   if (body === "" || !BASE64URL_RE.test(body)) {
     throw new KpinPackError("invalid_pack", "invalid base64url payload");
+  }
+  if (body.length > Math.ceil((MAX_PACK_FILE_UNCOMPRESSED * 4) / 3)) {
+    throw new KpinPackError("decompress_limit", "compressed pack exceeds limit");
   }
 
   const compressed = fromBase64Url(body);

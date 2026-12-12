@@ -54,13 +54,18 @@ const cleaned: (string | null)[] = [line("a", 10), tag("A"), repeatKey("https://
 
 async function checkSubpaths() {
   const packed: string = await encodePack(outJson, { maxChars: MAX_PACK_URL_CHARS });
+  const shared = new SharedArrayBuffer(8);
+  const packedFromShared: Promise<string> = encodePack(shared);
   const raw: string = await decodePack(packed);
   const ans: Answer = await readPack(packed);
   const md: string = toMarkdown(raw);
+  const sharedMd: string = toMarkdown(shared);
   const html: string = toBookmarksHtml(raw);
   const fromHtml = fromBookmarksHtml(html);
   const opml: string = toOpml(fromHtml);
   const fromOpmlInput = fromOpml(opml);
-  void [ans, md, fromOpmlInput, cleaned];
+  const docTitle: string = built.document.title;
+  const firstSecName: string | undefined = built.document.sections?.[0]?.name;
+  void [ans, md, sharedMd, fromOpmlInput, cleaned, packedFromShared, docTitle, firstSecName];
 }
 void checkSubpaths;

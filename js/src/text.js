@@ -257,9 +257,35 @@ export function trimWhiteSpace(text) {
 const REGIONAL_PAIR = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
 const KEYCAP = /^[0-9#*]\uFE0F?\u20E3$/u;
 const isSkinTone = (cp) => cp >= 0x1f3fb && cp <= 0x1f3ff;
-const GRAPHEME_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-  ? new Intl.Segmenter("und", { granularity: "grapheme" })
-  : null;
+
+/** Strips unpaired UTF-16 surrogates while preserving valid astral surrogate pairs. */
+export function stripLoneSurrogates(raw) {
+  let out = "";
+  let dirty = false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (dirty) out += raw[i] + raw[i + 1];
+        i++;
+        continue;
+      }
+      if (!dirty) {
+        dirty = true;
+        out = raw.slice(0, i);
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      if (!dirty) {
+        dirty = true;
+        out = raw.slice(0, i);
+      }
+    } else if (dirty) {
+      out += raw[i];
+    }
+  }
+  return dirty ? out : raw;
+}
 
 /**
  * Validates and cleans a 1.1 `icon`: strictly one Unicode emoji grapheme cluster of at most
@@ -270,38 +296,40 @@ const GRAPHEME_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter 
  */
 export function emojiIcon(raw) {
   if (typeof raw !== "string") return null;
-  const cleaned = trimWhiteSpace(withoutInvisible(raw));
+  const cleaned = trimWhiteSpace(withoutInvisible(stripLoneSurrogates(raw)));
   if (cleaned === "") return null;
   const chars = Array.from(cleaned);
   if (chars.length > ICON_MAX_CP) return null;
-  if (GRAPHEME_SEGMENTER) {
-    let count = 0;
-    for (const _ of GRAPHEME_SEGMENTER.segment(cleaned)) {
-      if (++count > 1) return null;
-    }
-  }
   if (REGIONAL_PAIR.test(cleaned) || KEYCAP.test(cleaned)) return cleaned;
   if (FLAGS.some((f) => f.length === chars.length && f.every((c, i) => chars[i] === c))) return cleaned;
-  let hasPicto = false;
-  for (const c of chars) {
-    const cp = c.codePointAt(0);
-    if (PICTOGRAPHIC.test(c)) {
-      hasPicto = true;
-    } else if (cp !== 0xfe0f && c !== ZWJ && !isSkinTone(cp)) {
-      return null;
+  if (!PICTOGRAPHIC.test(chars[0])) return null;
+  let i = 1;
+  while (true) {
+    if (i < chars.length && isSkinTone(chars[i].codePointAt(0))) {
+      i++;
+      if (i < chars.length && chars[i].codePointAt(0) === 0xfe0f) i++;
+    } else if (i < chars.length && chars[i].codePointAt(0) === 0xfe0f) {
+      i++;
     }
+    if (i < chars.length && chars[i] === ZWJ) {
+      i++;
+      if (i >= chars.length || !PICTOGRAPHIC.test(chars[i])) return null;
+      i++;
+      continue;
+    }
+    break;
   }
-  return hasPicto ? cleaned : null;
+  return i === chars.length ? cleaned : null;
 }
 
 /**
- * Normalizes text before writing JSON according to spec 1.1 writer hygiene: Unicode NFC,
- * tabs converted to plain spaces, and CRLF / lone CR converted to LF.
+ * Normalizes text before writing JSON according to spec 1.1 writer hygiene: unpaired surrogates
+ * stripped, Unicode NFC, tabs converted to plain spaces, and CRLF / lone CR converted to LF.
  * @param {string} raw
  * @returns {string}
  */
 export function cleanForWrite(raw) {
-  return raw.normalize("NFC").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, " ");
+  return stripLoneSurrogates(raw).normalize("NFC").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, " ");
 }
 
 /** {@link trimWhiteSpace} of text already split into code points: the same rule, on the array. */

@@ -384,16 +384,23 @@ function readList(text) {
     return value === undefined ? null : take(value);
   };
   const namedSections = groups.filter((group) => group.name !== null);
+  const seenSectionDetails = new Set();
+  const section_details = [];
+  for (const group of namedSections) {
+    if (seenSectionDetails.has(group.name)) continue;
+    seenSectionDetails.add(group.name);
+    section_details.push({
+      name: group.name,
+      description: group.description,
+      icon: group.icon,
+    });
+  }
   const list = {
     title,
     version: `${major}.${minor}`,
     newer,
     sections: namedSections.length,
-    section_details: namedSections.map((group) => ({
-      name: group.name,
-      description: group.description,
-      icon: group.icon,
-    })),
+    section_details,
     meta: {
       description: descriptionOf(root, "description"),
       author,

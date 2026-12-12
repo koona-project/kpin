@@ -122,4 +122,27 @@ test("kpin convert transforms between kpin, md, html and opml via files and stdi
 
   assert.equal(kpin("convert", list("valid.kpin")).status, 2);
   assert.equal(kpin("convert", list("valid.kpin"), "--to", "pdf").status, 2);
+  assert.equal(kpin("validate", "--help").status, 0);
+  assert.equal(kpin("convert", "-h").status, 0);
+  assert.equal(kpin("validate", "-q", list("valid.kpin")).status, 2);
+  assert.equal(kpin("convert", list("valid.kpin"), "--out", "--minify", "--to", "md").status, 2);
+
+  // --title is sanitized, --to=md works, and invalid title exits 1
+  const cleanTitleRun = kpin("convert", list("valid.kpin"), "--to=md", "--title", "Hi\n# Injected");
+  assert.equal(cleanTitleRun.status, 0, cleanTitleRun.err);
+  assert.match(cleanTitleRun.out, /^# Hi # Injected$/m);
+  assert.equal(kpin("convert", list("valid.kpin"), "--to=md", "--title", " \u200B ").status, 1);
+
+  // >2 MB HTML imports cleanly during convert
+  const bigHtmlDir = mkdtempSync(join(tmpdir(), "kpin-big-html-"));
+  try {
+    const bigHtmlPath = join(bigHtmlDir, "big.html");
+    const pad = " ".repeat(2_200_000);
+    writeFileSync(bigHtmlPath, `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><A HREF="https://example.org/ok">OK</A><!--${pad}--></DL>`, "utf8");
+    const bigRun = kpin("convert", bigHtmlPath, "--to=kpin");
+    assert.equal(bigRun.status, 0, bigRun.err);
+    assert.equal(JSON.parse(bigRun.out).items[0].url, "https://example.org/ok");
+  } finally {
+    rmSync(bigHtmlDir, { recursive: true, force: true });
+  }
 });

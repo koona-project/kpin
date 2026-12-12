@@ -31,7 +31,7 @@ export interface DecodePackOptions {
 }
 
 export function encodePack(
-  input: string | Uint8Array | ArrayBuffer | ArrayBufferView | WriteListInput | List,
+  input: string | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView | WriteListInput | List,
   options?: EncodePackOptions,
 ): Promise<string>;
 
