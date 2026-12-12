@@ -40,16 +40,35 @@ const escapeMdLabel = (text) => text.replace(/\r?\n/g, " ").replace(/[\\[\]<>`]/
 
 const escapeMdProseLine = (text) =>
   text
+    .replace(/\\/g, "\\\\")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/!\[/g, "\\![");
+
+function renderMdTag(tag) {
+  let maxRun = 0;
+  let cur = 0;
+  for (const ch of tag) {
+    if (ch === "`") {
+      cur++;
+      if (cur > maxRun) maxRun = cur;
+    } else {
+      cur = 0;
+    }
+  }
+  const fence = "`".repeat(maxRun + 1);
+  const pad = tag.startsWith("`") || tag.endsWith("`") ? " " : "";
+  return `${fence}${pad}${tag}${pad}${fence}`;
+}
 
 function collectGrouped(list) {
   const sectionsMap = new Map();
   const detailByName = new Map();
   for (const d of list.section_details ?? []) {
-    detailByName.set(d.name, d);
-    sectionsMap.set(d.name, { name: d.name, description: d.description, icon: d.icon, links: [], feeds: [] });
+    if (!detailByName.has(d.name)) detailByName.set(d.name, d);
+    if (!sectionsMap.has(d.name)) {
+      sectionsMap.set(d.name, { name: d.name, description: d.description, icon: d.icon, links: [], feeds: [] });
+    }
   }
   const topLinks = [];
   const topFeeds = [];
@@ -92,7 +111,7 @@ function renderMdLink(link, out) {
   const label = escapeMdLabel(link.title || host);
   const href = escapeMdUrl(link.url);
   const siteInfo = link.site_name ? ` (${escapeMdProseLine(link.site_name)} · ${host})` : ` (${host})`;
-  const tagsSuffix = link.tags.length > 0 ? ` — ${link.tags.map((t) => `\`${t.replace(/`/g, "")}\``).join(", ")}` : "";
+  const tagsSuffix = link.tags.length > 0 ? ` — ${link.tags.map(renderMdTag).join(", ")}` : "";
   out.push(`- [${label}](${href})${siteInfo}${tagsSuffix}`);
   if (link.description) {
     for (const ln of link.description.split("\n")) out.push(`  ${escapeMdProseLine(ln)}`);
@@ -107,17 +126,25 @@ function renderMdFeed(feed, out) {
   const host = hostOf(feed.site || feed.url);
   const label = escapeMdLabel(feed.title || host);
   const href = escapeMdUrl(feed.url);
-  const tagsSuffix = feed.tags?.length ? ` — ${feed.tags.map((t) => `\`${t.replace(/`/g, "")}\``).join(", ")}` : "";
+  const tagsSuffix = feed.tags?.length ? ` — ${feed.tags.map(renderMdTag).join(", ")}` : "";
   out.push(`- Feed: [${label}](${href}) (${host})${tagsSuffix}`);
   if (feed.description) {
     for (const ln of feed.description.split("\n")) out.push(`  ${escapeMdProseLine(ln)}`);
   }
 }
 
+function formatAuthorRef(author) {
+  if (author.url) {
+    const label = escapeMdLabel(author.name || hostOf(author.url));
+    return `[${label}](${escapeMdUrl(author.url)})`;
+  }
+  return escapeMdProseLine((author.name || "Author").replace(/\r?\n/g, " "));
+}
+
 /**
  * Converts a `.kpin` list into clean, safe Markdown (neutralizing image/URL-paren injection and raw HTML).
- * @param {string | Uint8Array | ArrayBuffer | ArrayBufferView | import("./index.js").WriteListInput | import("./index.js").List} input
- * @param {{ includeMetadata?: boolean }} [options]
+ * @param {import("./convert.js").ConvertInput} input
+ * @param {import("./convert.js").MarkdownOptions} [options]
  * @returns {string}
  */
 export function toMarkdown(input, options = {}) {
@@ -136,9 +163,7 @@ export function toMarkdown(input, options = {}) {
     const metaLines = [];
     const author = list.meta.author;
     if (author) {
-      const aName = escapeMdLabel(author.name || (author.url ? hostOf(author.url) : "Author"));
-      const aText = author.url ? `[${aName}](${escapeMdUrl(author.url)})` : escapeMdProseLine(aName);
-      let lineStr = `Author: ${aText}`;
+      let lineStr = `Author: ${formatAuthorRef(author)}`;
       if (author.bio) lineStr += ` — ${escapeMdProseLine(author.bio)}`;
       metaLines.push(lineStr);
       if (author.links?.length) {
@@ -148,6 +173,17 @@ export function toMarkdown(input, options = {}) {
             .join(" · ")}`,
         );
       }
+    }
+    if (list.meta.authors?.length) {
+      const coAuthors = list.meta.authors.map((a) => {
+        let entry = formatAuthorRef(a);
+        if (a.bio) entry += ` — ${escapeMdProseLine(a.bio)}`;
+        if (a.links?.length) {
+          entry += ` (${a.links.map((l) => `[${escapeMdLabel(l.label || hostOf(l.url))}](${escapeMdUrl(l.url)})`).join(" · ")})`;
+        }
+        return entry;
+      });
+      metaLines.push(`Authors: ${coAuthors.join(", ")}`);
     }
     if (list.meta.origin) {
       const oLabel = escapeMdLabel(list.meta.origin.title || hostOf(list.meta.origin.url));
@@ -305,6 +341,126 @@ function parseAttrs(raw) {
   return attrs;
 }
 
+function findTagEnd(str, start) {
+  let quote = 0;
+  let slashIdx = -1;
+  for (let i = start; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    if (quote) {
+      if (ch === quote) {
+        quote = 0;
+        slashIdx = -1;
+      }
+    } else if (ch === 34 || ch === 39) {
+      quote = ch;
+      slashIdx = -1;
+    } else if (ch === 62) {
+      return { end: i, slashIdx };
+    } else if (ch === 47) {
+      slashIdx = i;
+    } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13) {
+      slashIdx = -1;
+    }
+  }
+  return null;
+}
+
+function stripDelimited(str, openTok, closeTok, transform) {
+  let out = "";
+  let pos = 0;
+  while (pos < str.length) {
+    const start = str.indexOf(openTok, pos);
+    if (start < 0) {
+      out += str.slice(pos);
+      break;
+    }
+    out += str.slice(pos, start);
+    const end = str.indexOf(closeTok, start + openTok.length);
+    if (end < 0) {
+      if (transform) out += transform(str.slice(start + openTok.length));
+      break;
+    }
+    if (transform) out += transform(str.slice(start + openTok.length, end));
+    pos = end + closeTok.length;
+  }
+  return out;
+}
+
+function stripIgnoredHtml(html) {
+  const openRe = /<(script|style)(?=[\s/>])/gi;
+  let out = "";
+  let pos = 0;
+  let m;
+  while ((m = openRe.exec(html)) !== null) {
+    if (m.index < pos) continue;
+    out += html.slice(pos, m.index);
+    const open = findTagEnd(html, m.index + m[0].length);
+    if (!open) {
+      pos = html.length;
+      break;
+    }
+    if (open.slashIdx >= 0) {
+      pos = open.end + 1;
+      openRe.lastIndex = pos;
+      continue;
+    }
+    const closeRe = m[1].toLowerCase() === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+    closeRe.lastIndex = open.end + 1;
+    const closeMatch = closeRe.exec(html);
+    if (!closeMatch) {
+      pos = html.length;
+      break;
+    }
+    pos = closeMatch.index + closeMatch[0].length;
+    openRe.lastIndex = pos;
+  }
+  out += html.slice(pos);
+  return out;
+}
+
+function stripTagsLinear(raw, breakOnPara = false) {
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const lt = raw.indexOf("<", pos);
+    if (lt < 0) {
+      out += raw.slice(pos);
+      break;
+    }
+    out += raw.slice(pos, lt);
+    if (lt + 1 >= raw.length || !/[A-Za-z/!?]/.test(raw[lt + 1])) {
+      out += "<";
+      pos = lt + 1;
+      continue;
+    }
+    const open = findTagEnd(raw, lt + 1);
+    if (!open) {
+      out += raw.slice(lt);
+      break;
+    }
+    if (breakOnPara) {
+      const inner = raw.slice(lt + 1, open.end).trimStart();
+      if (/^(?:br|\/?p)(?=[\s/>]|$)/i.test(inner)) out += "\n";
+    }
+    pos = open.end + 1;
+  }
+  return out;
+}
+
+function extractSimpleTagText(html, tagName) {
+  const openRe = new RegExp(`<${tagName}(?=[\\s/>])`, "gi");
+  const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "gi");
+  const m = openRe.exec(html);
+  if (!m) return null;
+  const open = findTagEnd(html, m.index + m[0].length);
+  if (!open || open.slashIdx >= 0) return null;
+  closeRe.lastIndex = open.end + 1;
+  const closeMatch = closeRe.exec(html);
+  if (!closeMatch) return null;
+  const text = decodeEntities(stripTagsLinear(html.slice(open.end + 1, closeMatch.index))).trim();
+  return text || null;
+}
+
 /**
  * Parses Netscape Bookmarks HTML (Chrome, Firefox, Safari, Pinboard, Raindrop) into a `WriteListInput`.
  * Strips top-level browser root folders, preserves `<DD>` notes and `TAGS`, and filters non-web URLs.
@@ -314,14 +470,9 @@ function parseAttrs(raw) {
  */
 export function fromBookmarksHtml(html, options = {}) {
   if (typeof html !== "string") throw new TypeError("html must be a string");
-  const stripped = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  const stripped = stripIgnoredHtml(html);
 
-  let docTitle = null;
-  const h1Match = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(stripped) || /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(stripped);
-  if (h1Match) {
-    const t = decodeEntities(h1Match[1].replace(/<[^>]+>/g, "")).trim();
-    if (t) docTitle = t;
-  }
+  const docTitle = extractSimpleTagText(stripped, "title") ?? extractSimpleTagText(stripped, "h1");
 
   const folderStack = [];
   let pendingFolder = null;
@@ -330,24 +481,38 @@ export function fromBookmarksHtml(html, options = {}) {
   const topItems = [];
   const sectionMap = new Map();
 
-  const tokenRe =
-    /<(\/?)(dl|h3|a|dd)\b([^>]*)>(?:([\s\S]*?)<\/\2>)?/gi;
-
-  // Two-pass regex handles unclosed <DD> cleanly by tokenizing tags sequentially:
-  const tagRe = /<\/?(?:dl|dt|h3|a|dd|p)\b[^>]*>/gi;
+  // Linear quote-aware tokenizer handles literal `>` in attributes and unclosed `<DD>` cleanly.
+  const tagRe = /<\/?(dl|dt|h3|a|dd)(?=[\s/>])/gi;
   const matches = [];
   let m;
   while ((m = tagRe.exec(stripped)) !== null) {
-    matches.push({ tag: m[0], index: m.index, end: m.index + m[0].length });
+    const open = findTagEnd(stripped, m.index + m[0].length);
+    if (!open) break;
+    matches.push({
+      head: m[1].toLowerCase(),
+      isClose: stripped.charCodeAt(m.index + 1) === 47,
+      attrsRaw: stripped.slice(m.index + m[0].length, open.end),
+      index: m.index,
+      end: open.end + 1,
+    });
+    tagRe.lastIndex = open.end + 1;
   }
 
   const ddBetween = (fromIdx, nextIdx) =>
-    decodeEntities(stripped.slice(fromIdx, nextIdx).replace(/<[^>]+>/g, "")).trim();
+    decodeEntities(stripTagsLinear(stripped.slice(fromIdx, nextIdx), true)).trim();
+
+  const findClosing = (fromPos, tagName) => {
+    for (let j = fromPos + 1; j < matches.length; j++) {
+      const cand = matches[j];
+      if (cand.isClose && cand.head === tagName) return cand;
+      if (cand.head === "dl" || cand.head === "dt" || cand.head === "dd" || cand.head === "h3" || cand.head === "a") break;
+    }
+    return null;
+  };
 
   for (let i = 0; i < matches.length; i++) {
     const cur = matches[i];
-    const head = /^<\/?([a-z0-9]+)/i.exec(cur.tag)[1].toLowerCase();
-    const isClose = cur.tag.startsWith("</");
+    const { head, isClose } = cur;
 
     if (head === "dl" && !isClose) {
       if (pendingFolder !== null) {
@@ -363,23 +528,27 @@ export function fromBookmarksHtml(html, options = {}) {
       pendingFolder = null;
       lastLink = null;
       lastSection = null;
+    } else if (head === "dt" && !isClose) {
+      lastLink = null;
+      lastSection = null;
     } else if (head === "h3" && !isClose) {
-      const attrs = parseAttrs(cur.tag.slice(3, -1));
-      const closeIdx = matches.slice(i + 1).find((x) => x.tag.toLowerCase().startsWith("</h3"));
-      const rawName = closeIdx ? ddBetween(cur.end, closeIdx.index) : "";
+      const attrs = parseAttrs(cur.attrsRaw);
+      const closeMatch = findClosing(i, "h3");
+      const rawName = closeMatch ? ddBetween(cur.end, closeMatch.index) : "";
       const isRootAttr = attrs.personal_toolbar_folder === "true";
       const isRootName = folderStack.filter((f) => f.name !== null).length === 0 && BROWSER_ROOT_FOLDERS.has(rawName.toLowerCase());
       pendingFolder = { name: isRootAttr || isRootName || !rawName ? null : rawName, description: null, isRoot: isRootAttr || isRootName };
       lastSection = pendingFolder;
       lastLink = null;
     } else if (head === "a" && !isClose) {
-      const attrs = parseAttrs(cur.tag.slice(2, -1));
-      const closeIdx = matches.slice(i + 1).find((x) => x.tag.toLowerCase().startsWith("</a"));
-      const titleText = closeIdx ? ddBetween(cur.end, closeIdx.index) : "";
+      const attrs = parseAttrs(cur.attrsRaw);
+      const closeMatch = findClosing(i, "a");
+      const titleText = closeMatch ? ddBetween(cur.end, closeMatch.index) : "";
       const href = attrs.href ?? "";
       const taken = linkUrl(href);
       if (!("url" in taken)) {
         lastLink = null;
+        lastSection = null;
         continue;
       }
       const tags = attrs.tags
@@ -416,11 +585,8 @@ export function fromBookmarksHtml(html, options = {}) {
           lastSection.description = lastSection.description ? `${lastSection.description}\n${text}` : text;
         }
       }
-      lastLink = null;
     }
   }
-
-  void tokenRe;
 
   const sections = [...sectionMap.values()];
   const out = {
@@ -486,7 +652,8 @@ export function toOpml(input, options = {}) {
     const hasItems = sec.feeds.length > 0 || (includeLinks && sec.links.length > 0);
     if (!hasItems) continue;
     const secName = escapeXml(sec.name);
-    out.push(`    <outline text="${secName}" title="${secName}">`);
+    const secDesc = sec.description ? ` description="${escapeXml(sec.description)}"` : "";
+    out.push(`    <outline text="${secName}" title="${secName}"${secDesc}>`);
     for (const feed of sec.feeds) renderOpmlFeed(feed, "      ", out);
     if (includeLinks) {
       for (const link of sec.links) renderOpmlLink(link, "      ", out);
@@ -504,6 +671,29 @@ export function toOpml(input, options = {}) {
   return `${out.join("\n")}\n`;
 }
 
+function extractOpmlHeadTitle(cleanXml) {
+  const headOpen = /<head(?=[\s/>])/i.exec(cleanXml);
+  if (!headOpen) return null;
+  const open = findTagEnd(cleanXml, headOpen.index + headOpen[0].length);
+  if (!open || open.slashIdx >= 0) return null;
+  const headCloseRe = /<\/head\s*>/gi;
+  headCloseRe.lastIndex = open.end + 1;
+  const headClose = headCloseRe.exec(cleanXml);
+  if (!headClose) return null;
+  return extractSimpleTagText(cleanXml.slice(open.end + 1, headClose.index), "title");
+}
+
+function extractOpmlBody(cleanXml) {
+  const bodyOpen = /<body(?=[\s/>])/i.exec(cleanXml);
+  if (!bodyOpen) return cleanXml;
+  const open = findTagEnd(cleanXml, bodyOpen.index + bodyOpen[0].length);
+  if (!open || open.slashIdx >= 0) return cleanXml;
+  const bodyCloseRe = /<\/body\s*>/gi;
+  bodyCloseRe.lastIndex = open.end + 1;
+  const bodyClose = bodyCloseRe.exec(cleanXml);
+  return bodyClose ? cleanXml.slice(open.end + 1, bodyClose.index) : cleanXml.slice(open.end + 1);
+}
+
 /**
  * Parses an OPML 1.0/2.0 document into a `WriteListInput` containing validated feeds (and links
  * unless `options.feedsOnly === true`).
@@ -513,35 +703,32 @@ export function toOpml(input, options = {}) {
  */
 export function fromOpml(xml, options = {}) {
   if (typeof xml !== "string") throw new TypeError("xml must be a string");
-  const cleanXml = stripXmlIllegal(xml)
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) => escapeXml(inner));
+  const withoutCdata = stripDelimited(stripXmlIllegal(xml), "<![CDATA[", "]]>", (inner) => escapeXml(inner));
+  const cleanXml = stripDelimited(withoutCdata, "<!--", "-->");
 
-  let headTitle = null;
-  const headMatch = /<head\b[^>]*>[\s\S]*?<title\b[^>]*>([\s\S]*?)<\/title>[\s\S]*?<\/head>/i.exec(cleanXml);
-  if (headMatch) {
-    const t = decodeEntities(headMatch[1]).trim();
-    if (t) headTitle = t;
-  }
-
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(cleanXml);
-  const body = bodyMatch ? bodyMatch[1] : cleanXml;
+  const headTitle = extractOpmlHeadTitle(cleanXml);
+  const body = extractOpmlBody(cleanXml);
 
   const folderStack = [];
   const topItems = [];
   const sectionMap = new Map();
-  const outlineRe = /<(\/?)outline\b([^>]*?)(\/?)>/gi;
+  const outlineRe = /<(\/?)outline(?=[\s/>])/gi;
   let m;
 
   while ((m = outlineRe.exec(body)) !== null) {
     const isClose = m[1] === "/";
-    const selfClose = m[3] === "/";
+    const open = findTagEnd(body, m.index + m[0].length);
+    if (!open) break;
+    const selfClose = open.slashIdx >= 0;
+    const rawAttrs = selfClose ? body.slice(m.index + m[0].length, open.slashIdx) : body.slice(m.index + m[0].length, open.end);
+    outlineRe.lastIndex = open.end + 1;
+
     if (isClose) {
       if (folderStack.length > 0) folderStack.pop();
       continue;
     }
 
-    const attrs = parseAttrs(m[2]);
+    const attrs = parseAttrs(rawAttrs);
     const xmlUrlRaw = attrs.xmlurl;
     const htmlUrlRaw = attrs.htmlurl;
     const urlRaw = attrs.url;
@@ -577,11 +764,12 @@ export function fromOpml(xml, options = {}) {
     }
 
     if (emitted) {
-      const secName = folderStack.filter(Boolean).join(" / ");
+      const secName = folderStack.map((f) => f.name).filter(Boolean).join(" / ");
       if (secName) {
         let sec = sectionMap.get(secName);
         if (!sec) {
-          sec = { name: secName, items: [] };
+          const topNamed = [...folderStack].reverse().find((f) => f.name !== null);
+          sec = { name: secName, ...(topNamed?.description ? { description: topNamed.description } : {}), items: [] };
           sectionMap.set(secName, sec);
         }
         sec.items.push(emitted);
@@ -591,7 +779,7 @@ export function fromOpml(xml, options = {}) {
     }
 
     if (!selfClose) {
-      folderStack.push(emitted ? null : label || null);
+      folderStack.push(emitted ? { name: null, description: null } : { name: label || null, description: desc || null });
     }
   }
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // kpin validate | convert: CLI for `.kpin` validation, schema checking and safe format conversion.
 import { readFileSync, writeFileSync, existsSync, openSync, readSync, closeSync } from "node:fs";
-import { read, write, MAX_BYTES, REVISION, SPEC } from "../src/index.js";
+import { read, write, line, cleanForWrite, MAX_BYTES, TITLE_LEN, REVISION, SPEC } from "../src/index.js";
 import { toMarkdown, toBookmarksHtml, fromBookmarksHtml, toOpml, fromOpml } from "../src/convert.js";
+
+const MAX_CONVERT_INPUT_BYTES = 32 * 1024 * 1024;
 
 const USAGE = `Usage:
   kpin validate [--json] [--schema] [--quiet] <file...>   (- reads stdin)
@@ -38,7 +40,7 @@ function fail(message) {
  * file is too big whatever it holds. Read in chunks rather than by the size the file system
  * reports, which is 0 for a pipe, `/dev/stdin` or a process substitution.
  */
-function bytesOf(path) {
+function bytesOf(path, limit = MAX_BYTES) {
   if (path === "-" && process.stdin.isTTY) {
     process.stderr.write("kpin: reading input from stdin (end it with Ctrl-D, or Ctrl-Z then Enter on Windows)\n");
   }
@@ -47,7 +49,7 @@ function bytesOf(path) {
     const chunk = Buffer.allocUnsafe(64 * 1024);
     const chunks = [];
     let total = 0;
-    while (total <= MAX_BYTES) {
+    while (total <= limit) {
       let n;
       try {
         n = readSync(fd, chunk, 0, chunk.length, null);
@@ -60,7 +62,7 @@ function bytesOf(path) {
       chunks.push(Buffer.from(chunk.subarray(0, n)));
       total += n;
     }
-    return total > MAX_BYTES ? new Uint8Array(MAX_BYTES + 1) : Buffer.concat(chunks, total);
+    return total > limit ? new Uint8Array(limit + 1) : Buffer.concat(chunks, total);
   } finally {
     if (fd !== 0) closeSync(fd);
   }
@@ -134,9 +136,27 @@ function human(file) {
 }
 
 async function runValidate(rest) {
-  const flags = new Set(rest.filter((a) => a.startsWith("--")));
-  const paths = rest.filter((a) => !a.startsWith("--"));
-  for (const flag of flags) if (!["--json", "--schema", "--quiet"].includes(flag)) fail(`Unknown option: ${flag}`);
+  const flags = new Set();
+  const paths = [];
+  let stopFlags = false;
+  for (const arg of rest) {
+    if (!stopFlags && (arg === "--help" || arg === "-h")) {
+      process.stdout.write(`${USAGE}\n`);
+      return 0;
+    }
+    if (!stopFlags && arg === "--") {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && arg.startsWith("--")) {
+      if (!["--json", "--schema", "--quiet"].includes(arg)) fail(`Unknown option: ${arg}`);
+      flags.add(arg);
+    } else if (!stopFlags && arg.startsWith("-") && arg !== "-") {
+      fail(`Unknown option: ${arg}`);
+    } else {
+      paths.push(arg);
+    }
+  }
   if (paths.length === 0) fail("No file given.");
   if (paths.filter((p) => p === "-").length > 1) fail("- (stdin) can be given once: there is one stdin to read.");
   const check = flags.has("--schema") ? await schemaChecker() : null;
@@ -170,8 +190,9 @@ const VALID_TO = new Set(["kpin", "html", "opml", "md"]);
 function detectFormat(path, text) {
   const trimmed = text.replace(/^\uFEFF/, "").trimStart();
   if (trimmed.startsWith("{")) return "kpin";
+  if (/NETSCAPE-Bookmark-file/i.test(trimmed)) return "html";
   if (/<opml\b/i.test(trimmed)) return "opml";
-  if (/NETSCAPE-Bookmark-file|<(?:DL|A\s+HREF)\b/i.test(trimmed)) return "html";
+  if (/<(?:DL|A\s+HREF)\b/i.test(trimmed)) return "html";
   const low = path.toLowerCase();
   if (low.endsWith(".kpin") || low.endsWith(".json")) return "kpin";
   if (low.endsWith(".opml") || low.endsWith(".xml")) return "opml";
@@ -186,20 +207,42 @@ function runConvert(rest) {
   let title = null;
   let minify = false;
   const positional = [];
+  let stopFlags = false;
+
+  const takeValue = (opt, val, allowDashPrefix = false) => {
+    if (val === undefined || (!allowDashPrefix && val.startsWith("-"))) fail(`Missing value for ${opt}`);
+    return val;
+  };
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (arg === "--minify") {
+    if (!stopFlags && (arg === "--help" || arg === "-h")) {
+      process.stdout.write(`${USAGE}\n`);
+      return 0;
+    }
+    if (!stopFlags && arg === "--") {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && arg === "--minify") {
       minify = true;
-    } else if (arg === "--to" || arg === "--from" || arg === "--out" || arg === "--title") {
-      const val = rest[++i];
-      if (val === undefined) fail(`Missing value for ${arg}`);
+    } else if (!stopFlags && (arg.startsWith("--to=") || arg.startsWith("--from=") || arg.startsWith("--out=") || arg.startsWith("--title="))) {
+      const eq = arg.indexOf("=");
+      const opt = arg.slice(0, eq);
+      const val = arg.slice(eq + 1);
+      if (opt === "--to") toFmt = takeValue(opt, val);
+      else if (opt === "--from") fromFmt = takeValue(opt, val);
+      else if (opt === "--out") outPath = takeValue(opt, val);
+      else title = val;
+    } else if (!stopFlags && (arg === "--to" || arg === "--from" || arg === "--out" || arg === "--title")) {
+      const val = takeValue(arg, rest[++i], arg === "--title");
       if (arg === "--to") toFmt = val;
       else if (arg === "--from") fromFmt = val;
       else if (arg === "--out") outPath = val;
       else title = val;
-    } else if (arg.startsWith("--")) {
-      fail(`Unknown option: ${arg}`);
+    } else if (!stopFlags && arg.startsWith("-")) {
+      if (arg === "-") positional.push(arg);
+      else fail(`Unknown option: ${arg}`);
     } else {
       positional.push(arg);
     }
@@ -209,16 +252,26 @@ function runConvert(rest) {
   if (!toFmt || !VALID_TO.has(toFmt)) fail(`--to must be one of: ${[...VALID_TO].join(", ")}`);
   if (fromFmt !== null && !VALID_FROM.has(fromFmt)) fail(`--from must be one of: ${[...VALID_FROM].join(", ")}`);
 
+  let cleanTitle = null;
+  if (title !== null) {
+    cleanTitle = line(cleanForWrite(title), TITLE_LEN);
+    if (cleanTitle === null) {
+      process.stderr.write("--title must contain a visible character\n");
+      return 1;
+    }
+  }
+
   const inPath = positional[0];
+  const byteCap = fromFmt === "kpin" ? MAX_BYTES : MAX_CONVERT_INPUT_BYTES;
   let bytes;
   try {
-    bytes = bytesOf(inPath);
+    bytes = bytesOf(inPath, byteCap);
   } catch (error) {
     process.stderr.write(`${label(inPath)}: cannot read: ${error.code ?? error.message}\n`);
     return 1;
   }
-  if (bytes.length > MAX_BYTES) {
-    process.stderr.write(`${label(inPath)}: too_big: more than ${MAX_BYTES} bytes\n`);
+  if (bytes.length > byteCap) {
+    process.stderr.write(`${label(inPath)}: too_big: more than ${byteCap} bytes\n`);
     return 1;
   }
 
@@ -235,6 +288,10 @@ function runConvert(rest) {
     process.stderr.write(`${label(inPath)}: could not detect input format (use --from kpin|html|opml)\n`);
     return 1;
   }
+  if (detected === "kpin" && bytes.length > MAX_BYTES) {
+    process.stderr.write(`${label(inPath)}: too_big: more than ${MAX_BYTES} bytes\n`);
+    return 1;
+  }
 
   let listOrInput;
   try {
@@ -244,11 +301,11 @@ function runConvert(rest) {
         process.stderr.write(`${label(inPath)}: ${ans.answer}: ${ans.why}\n`);
         return 1;
       }
-      listOrInput = title ? { ...ans.list, title } : ans.list;
+      listOrInput = cleanTitle !== null ? { ...ans.list, title: cleanTitle } : ans.list;
     } else if (detected === "html") {
-      listOrInput = fromBookmarksHtml(text, title ? { title } : {});
+      listOrInput = fromBookmarksHtml(text, cleanTitle !== null ? { title: cleanTitle } : {});
     } else {
-      listOrInput = fromOpml(text, title ? { title } : {});
+      listOrInput = fromOpml(text, cleanTitle !== null ? { title: cleanTitle } : {});
     }
 
     let output;

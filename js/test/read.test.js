@@ -44,3 +44,22 @@ test("read() takes a string, bytes, an ArrayBuffer, a SharedArrayBuffer or any v
   }
   assert.throws(() => read(42), TypeError);
 });
+
+test("read() deduplicates section_details by first seen section name", () => {
+  const doc = JSON.stringify({
+    format: "koona",
+    app: "pin",
+    kind: "list",
+    version: "1.1",
+    title: "Dup sections",
+    sections: [
+      { name: "Tools", description: "First desc", items: [{ type: "link", url: "https://a.example/" }] },
+      { name: "Tools", items: [{ type: "link", url: "https://b.example/" }] },
+    ],
+  });
+  const ans = read(doc);
+  assert.equal(ans.answer, "ready");
+  assert.equal(ans.list.sections, 2);
+  assert.equal(ans.list.section_details.length, 1);
+  assert.equal(ans.list.section_details[0].description, "First desc");
+});

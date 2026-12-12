@@ -6,6 +6,7 @@ import {
   tag,
   emojiIcon,
   cleanForWrite,
+  stripLoneSurrogates,
   TITLE_LEN,
   ITEM_TITLE_LEN,
   DESCRIPTION_LEN,
@@ -84,6 +85,12 @@ export function slugify(raw) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** Passes URL inputs through without NFC/tab rewriting, rejecting unpaired UTF-16 surrogates. */
+function cleanUrlInput(raw) {
+  if (typeof raw !== "string") return null;
+  return stripLoneSurrogates(raw) === raw ? raw : null;
+}
+
 function cleanLineField(raw, max) {
   if (typeof raw !== "string") return null;
   return line(cleanForWrite(raw), max);
@@ -115,9 +122,10 @@ function mergeTagsList(target, incoming) {
 function normalizeAuthor(raw, at, allowV11, warnings) {
   if (!isObject(raw)) return null;
   const name = cleanLineField(raw.name, AUTHOR_LEN);
-  const url = typeof raw.url === "string" ? webAddress(cleanForWrite(raw.url)) : null;
+  const rawUrl = cleanUrlInput(raw.url);
+  const url = rawUrl !== null ? webAddress(rawUrl) : null;
   if (typeof raw.url === "string" && raw.url.trim() !== "" && url === null) {
-    warnings.push({ at, reason: "invalid", url: raw.url });
+    warnings.push({ at, reason: "invalid", url: stripLoneSurrogates(raw.url) });
   }
   const bio = allowV11 ? cleanLineField(raw.bio, BIO_LEN) : null;
   const links = [];
@@ -125,9 +133,10 @@ function normalizeAuthor(raw, at, allowV11, warnings) {
   if (allowV11 && Array.isArray(raw.links)) {
     raw.links.forEach((entry, k) => {
       if (!isObject(entry)) return;
-      const href = typeof entry.url === "string" ? webAddress(cleanForWrite(entry.url)) : null;
+      const rawHref = cleanUrlInput(entry.url);
+      const href = rawHref !== null ? webAddress(rawHref) : null;
       if (href === null) {
-        if (typeof entry.url === "string") warnings.push({ at: `${at}.links[${k}]`, reason: "invalid", url: entry.url });
+        if (typeof entry.url === "string") warnings.push({ at: `${at}.links[${k}]`, reason: "invalid", url: stripLoneSurrogates(entry.url) });
         return;
       }
       const key = repeatKey(href) ?? href;
@@ -147,9 +156,10 @@ function normalizeAuthor(raw, at, allowV11, warnings) {
 
 function normalizeOrigin(raw, warnings) {
   if (!isObject(raw)) return null;
-  const url = typeof raw.url === "string" ? webAddress(cleanForWrite(raw.url)) : null;
+  const rawUrl = cleanUrlInput(raw.url);
+  const url = rawUrl !== null ? webAddress(rawUrl) : null;
   if (url === null) {
-    if (typeof raw.url === "string") warnings.push({ at: "origin", reason: "invalid", url: raw.url });
+    if (typeof raw.url === "string") warnings.push({ at: "origin", reason: "invalid", url: stripLoneSurrogates(raw.url) });
     return null;
   }
   const title = cleanLineField(raw.title, TITLE_LEN);
@@ -157,13 +167,14 @@ function normalizeOrigin(raw, warnings) {
 }
 
 function normalizeLink(item, seenLinks, at, allowV11, warnings) {
-  if (!isObject(item) || typeof item.url !== "string") {
+  const rawUrl = isObject(item) ? cleanUrlInput(item.url) : null;
+  if (rawUrl === null) {
     warnings.push({ at, reason: "invalid" });
     return null;
   }
-  const taken = linkUrl(cleanForWrite(item.url));
+  const taken = linkUrl(rawUrl);
   if ("skip" in taken) {
-    warnings.push({ at, reason: taken.skip, url: item.url });
+    warnings.push({ at, reason: taken.skip, url: rawUrl });
     return null;
   }
   const tags = cleanTagsList(item.tags);
@@ -192,13 +203,14 @@ function normalizeLink(item, seenLinks, at, allowV11, warnings) {
 }
 
 function normalizeFeed(item, seenFeeds, at, allowV11, warnings) {
-  if (!isObject(item) || typeof item.url !== "string") {
+  const rawUrl = isObject(item) ? cleanUrlInput(item.url) : null;
+  if (rawUrl === null) {
     warnings.push({ at, reason: "invalid" });
     return null;
   }
-  const taken = feedUrl(cleanForWrite(item.url));
+  const taken = feedUrl(rawUrl);
   if ("skip" in taken) {
-    warnings.push({ at, reason: taken.skip, url: item.url });
+    warnings.push({ at, reason: taken.skip, url: rawUrl });
     return null;
   }
   const tags = allowV11 ? cleanTagsList(item.tags) : [];
@@ -212,7 +224,8 @@ function normalizeFeed(item, seenFeeds, at, allowV11, warnings) {
     return null;
   }
   const feed = { type: "feed", url: taken.url };
-  const site = typeof item.site === "string" ? webAddress(cleanForWrite(item.site)) : null;
+  const rawSite = cleanUrlInput(item.site);
+  const site = rawSite !== null ? webAddress(rawSite) : null;
   const title = cleanLineField(item.title, ITEM_TITLE_LEN);
   const desc = allowV11 ? cleanDescField(item.description) : null;
   if (site !== null) feed.site = site;
@@ -268,15 +281,17 @@ export function buildDocument(input, options = {}) {
   const updated = rawUpdated !== null ? validDate(rawUpdated) : null;
   if (rawUpdated !== null && updated === null) warnings.push({ at: "updated", reason: "invalid" });
   const rawHomepage = getField("homepage");
-  const homepage = typeof rawHomepage === "string" ? webAddress(cleanForWrite(rawHomepage)) : null;
+  const cleanHomepage = cleanUrlInput(rawHomepage);
+  const homepage = cleanHomepage !== null ? webAddress(cleanHomepage) : null;
   if (typeof rawHomepage === "string" && rawHomepage.trim() !== "" && homepage === null) {
-    warnings.push({ at: "homepage", reason: "invalid", url: rawHomepage });
+    warnings.push({ at: "homepage", reason: "invalid", url: stripLoneSurrogates(rawHomepage) });
   }
   const origin = allowV11 ? normalizeOrigin(getField("origin"), warnings) : null;
   const rawSelfUrl = getField("self_url");
-  const self_url = allowV11 && typeof rawSelfUrl === "string" ? selfUrl(cleanForWrite(rawSelfUrl)) : null;
+  const cleanSelfUrl = allowV11 ? cleanUrlInput(rawSelfUrl) : null;
+  const self_url = cleanSelfUrl !== null ? selfUrl(cleanSelfUrl) : null;
   if (allowV11 && typeof rawSelfUrl === "string" && rawSelfUrl.trim() !== "" && self_url === null) {
-    warnings.push({ at: "self_url", reason: "invalid", url: rawSelfUrl });
+    warnings.push({ at: "self_url", reason: "invalid", url: stripLoneSurrogates(rawSelfUrl) });
   }
 
   const sectionMap = new Map();

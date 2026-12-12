@@ -109,3 +109,29 @@ test("write() throws typed KpinWriteError on invalid title, empty list or limit 
   const many = Array.from({ length: MAX_ITEMS + 1 }, (_, i) => ({ type: "link", url: `https://example.org/${i}` }));
   assert.throws(() => write({ title: "Too many", items: many }), (e) => e instanceof KpinWriteError && e.code === "too_many_items");
 });
+
+test("write() strips unpaired surrogates, keeps NFD/tab-cleaned URLs accurate, and enforces strict emojiIcon grammar", () => {
+  const out = write({
+    title: "Hello \uD800 World",
+    items: [
+      { type: "link", url: "https://example.org/a\tb" },
+      { type: "link", url: "https://example.org/Cafe\u0301" },
+    ],
+  });
+  const ans = read(out);
+  assert.equal(ans.answer, "ready");
+  assert.equal(ans.list.title, "Hello World");
+  assert.equal(ans.list.links[0].url, "https://example.org/ab");
+  assert.equal(ans.list.links[1].url, "https://example.org/Cafe\u0301");
+  assert.throws(
+    () => write({ title: " \uD800 ", items: [{ type: "link", url: "https://example.org/" }] }),
+    (e) => e instanceof KpinWriteError && e.code === "invalid_title",
+  );
+
+  // Strict emojiIcon grammar
+  assert.equal(emojiIcon("\u{1F44D}\uFE0F\uFE0F"), null);
+  assert.equal(emojiIcon("\u{1F44D}\u{1F3FB}\u{1F3FC}"), null);
+  assert.equal(emojiIcon("\u{1F44D}\uFE0F\u{1F3FB}"), null);
+  assert.equal(emojiIcon("\u{1F44D}\u{1F3FB}\uFE0F"), "\u{1F44D}\u{1F3FB}\uFE0F");
+  assert.equal(emojiIcon("\uD83D\uDC4D\u200D\uD83D\uDCBB"), "\uD83D\uDC4D\u200D\uD83D\uDCBB");
+});

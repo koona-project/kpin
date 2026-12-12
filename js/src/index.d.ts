@@ -208,12 +208,70 @@ export interface WriteWarning {
   url?: string;
 }
 
-export interface KpinDocument extends WriteListInput {
+export interface KpinAuthorLink {
+  label?: string;
+  url: string;
+}
+
+export interface KpinAuthor {
+  name?: string;
+  url?: string;
+  bio?: string;
+  links?: KpinAuthorLink[];
+}
+
+export interface KpinOrigin {
+  title?: string;
+  url: string;
+}
+
+export interface KpinLink {
+  type: "link";
+  url: string;
+  title?: string;
+  description?: string;
+  note?: string;
+  site_name?: string;
+  tags?: string[];
+}
+
+export interface KpinFeed {
+  type: "feed";
+  url: string;
+  site?: string;
+  title?: string;
+  description?: string;
+  tags?: string[];
+}
+
+export interface KpinSection {
+  name: string;
+  description?: string;
+  icon?: string;
+  items: (KpinLink | KpinFeed)[];
+}
+
+export interface KpinDocument {
   $schema?: string;
   format: "koona";
   app: "pin";
   kind: "list";
   version: "1.0" | "1.1";
+  generator?: string;
+  id?: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  author?: KpinAuthor;
+  authors?: KpinAuthor[];
+  license?: string;
+  language?: string;
+  updated?: string;
+  homepage?: string;
+  origin?: KpinOrigin;
+  self_url?: string;
+  sections?: KpinSection[];
+  items?: (KpinLink | KpinFeed)[];
 }
 
 export interface BuiltDocument {
